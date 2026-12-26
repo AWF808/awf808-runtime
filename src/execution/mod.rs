@@ -2,6 +2,11 @@
 
 pub mod hold;
 pub mod link;
+#[cfg(any(windows, test))]
+pub mod memory;
+#[cfg(windows)]
+pub use memory as workspace;
+#[cfg(not(windows))]
 pub mod workspace;
 
 use crate::client::types::*;
@@ -57,6 +62,7 @@ pub(crate) async fn session(host: Arc<Host>, launch: Launch, stop: CancellationT
 /// this session free to choose another item on the same seat.
 async fn check(tools: &Tools<'_>, end: &mut EndSession) -> Result<()> {
     let mut cursor = None::<String>;
+    let mut _active = None;
     let mut outcome = CheckOutcome::Idle;
     let mut eligible = 0;
     'pages: loop {
@@ -74,6 +80,7 @@ async fn check(tools: &Tools<'_>, end: &mut EndSession) -> Result<()> {
             }
             match tools.claim(item.id, read.summary.revision).await {
                 Ok(_) => {
+                    _active = Some(tools.host.activity.claim());
                     outcome = CheckOutcome::Claimed;
                     break 'pages;
                 }
@@ -154,7 +161,6 @@ async fn attempt(tools: &Tools<'_>, end: &mut EndSession) -> Result<()> {
     let task: Value = serde_json::to_value(task).context("prepare the claimed task")?;
     match launch.harness {
         HarnessKind::Codex => harnesses::codex::run(tools, &inputs, &task, end).await,
-        #[allow(unreachable_patterns)]
-        other => bail!("This Runtime cannot run {other} agents"),
+        _ => tools.host.workers.run(tools, &inputs, &task, end).await,
     }
 }

@@ -1,11 +1,14 @@
 //! One paired execution node.
 
+mod up;
+
 use anyhow::{Context, Result, ensure};
 use awf_runtime::{
-    harnesses::codex,
+    harnesses::{codex, external::Workers},
     node::{
         Withdrawn,
         config::Settings,
+        control,
         identity::{self, Lock, Pairing, Registration},
         service,
     },
@@ -14,6 +17,8 @@ use awf_runtime::{
 };
 use clap::{Parser, Subcommand};
 use uuid::Uuid;
+
+mod doctor;
 
 #[derive(Parser)]
 #[command(version, about = "Run AWF808 worker sessions on this machine")]
@@ -24,12 +29,30 @@ struct Program {
     /// `pair` as one line of JSON to standard output.
     #[arg(long)]
     json: bool,
+    /// Request the artifact-only Windows profile. Native work remains disabled in this preview.
+    #[cfg(windows)]
+    #[arg(long)]
+    artifacts_only: bool,
     #[command(subcommand)]
     action: Action,
 }
 
 #[derive(Subcommand)]
 enum Action {
+    /// Check this computer, sign in, pair once and start or reconnect.
+    Up(up::Options),
+    /// Stop accepting new work and let current sessions finish.
+    Down {
+        /// Wait for the worker to stop before returning.
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Forget a withdrawn registration. Revoke the node in Execution Nodes first.
+    Remove {
+        /// Confirm the ID of the node to remove.
+        #[arg(long)]
+        confirm: Option<Uuid>,
+    },
     /// Ask to join a workspace and wait until its admin approves the shown code.
     Pair {
         /// Address of the service. AWF808 Cloud unless you were told otherwise.
@@ -45,6 +68,13 @@ enum Action {
     },
     /// Test this node's isolation before offering any capacity.
     Check,
+    /// Diagnose the service, workspace connection, isolation and Codex sign-in.
+    Doctor,
+    /// Show recent attempt events without private details.
+    Logs {
+        #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u16).range(1..=500))]
+        limit: u16,
+    },
     /// Reconnect and serve the registered workspace.
     Run {
         /// Poll once and wait for that batch of sessions to finish.
@@ -60,13 +90,16 @@ enum Action {
         #[arg(long)]
         device_auth: bool,
     },
-    /// Show the registration, the Codex sign-in, the isolation and the service.
+    /// Show the registration, configured harnesses, isolation and service.
     Status,
+    /// Show local task count and recent workspace contact as JSON.
+    Activity,
     /// Keep this node running in the background and after a restart.
     Service {
         #[command(subcommand)]
         action: Service,
     },
+    #[cfg(not(windows))]
     #[command(hide = true)]
     Probe(probe::Attempts),
 }
@@ -85,19 +118,27 @@ enum Service {
 async fn status(settings: &Settings, layout: &awf_runtime::node::config::Layout, json: bool) -> Result<()> {
     let registration = Registration::load(layout)?;
     let codex = codex::capability(settings, layout, registration.as_ref()).await;
+    let workers = Workers::load(settings, layout).await?;
+    let harnesses: Vec<_> = workers.capabilities().collect();
     let isolation = isolation(settings, layout).await;
     let detail = |failed: Option<String>| failed.map_or("ready".to_owned(), |why| format!("not ready. {why}"));
     let codex_detail = detail((!codex.ready).then(|| codex.detail.unwrap_or_default()));
     let isolation_detail = match &isolation {
         Ok((_, report)) if report.enforced => detail(None),
+        #[cfg(windows)]
+        Ok(_) => detail(Some(sandbox::BLOCKER.into())),
+        #[cfg(not(windows))]
         Ok(_) => detail(Some("Run `awf-runtime check` for the failed checks".into())),
         Err(e) => detail(Some(e.to_string())),
     };
+    let paused = registration.as_ref().map(|node| control::paused(layout, node)).transpose()?.unwrap_or(false);
+    let (running, active) = control::activity(layout)?;
+    let startup = if paused { "Paused until awf-runtime up, including across restarts." } else { service::startup(layout) };
     if json {
         let node = registration
             .as_ref()
             .map(|r| serde_json::json!({"node_id": r.node_id, "name": r.name, "workspace_id": r.workspace_id, "address": r.core}));
-        let shown = serde_json::json!({"version": awf_runtime::VERSION, "node": node, "codex": codex_detail, "isolation": isolation_detail, "service": service::state()});
+        let shown = serde_json::json!({"version": awf_runtime::VERSION, "node": node, "codex": codex_detail, "harnesses": harnesses, "isolation": isolation_detail, "service": service::state(), "running": running, "active_sessions": active, "paused": paused, "startup": startup});
         println!("{}", serde_json::to_string_pretty(&shown)?);
         return Ok(());
     }
@@ -106,7 +147,26 @@ async fn status(settings: &Settings, layout: &awf_runtime::node::config::Layout,
         Some(known) => println!("Node       {} in workspace {}\nAddress    {}", known.name, known.workspace_id, known.core),
         None => println!("Node       not paired. Choose Connect node in AWF808 Cloud"),
     }
-    println!("Codex      {codex_detail}\nIsolation  {isolation_detail}\nService    {}", service::state());
+    println!(
+        "Runtime    {} ({active} active sessions)",
+        if paused {
+            "paused"
+        } else if running {
+            "running"
+        } else {
+            "stopped"
+        }
+    );
+    println!("Codex      {codex_detail}");
+    for worker in harnesses {
+        println!(
+            "{:10} {}. {}",
+            worker.harness,
+            worker.models.first().map_or("no model", |m| m.model.as_str()),
+            detail((!worker.ready).then(|| worker.detail.clone().unwrap_or_default()))
+        );
+    }
+    println!("Isolation  {isolation_detail}\nService    {}\nStartup    {startup}", service::state());
     Ok(())
 }
 
@@ -123,7 +183,14 @@ async fn isolation(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let Program { settings, action, json } = Program::parse();
+    let Program {
+        settings,
+        action,
+        json,
+        #[cfg(windows)]
+        artifacts_only,
+    } = Program::parse();
+    #[cfg(not(windows))]
     if let Action::Probe(attempts) = action {
         println!("{}", serde_json::to_string(&probe::attempt(&attempts))?);
         return Ok(());
@@ -134,9 +201,29 @@ async fn main() -> Result<()> {
         println!("{}", if service::uninstall()? { "Removed the service. The registration stays" } else { "There is no service" });
         return Ok(());
     }
+    #[cfg(windows)]
+    if matches!(action, Action::Up(_) | Action::Pair { .. } | Action::Run { .. } | Action::Service { action: Service::Install }) {
+        sandbox::require_native_worker()?;
+        ensure!(artifacts_only, "Windows supports artifacts only. Choose a team without shell tasks and pass --artifacts-only before the command");
+    }
     let layout = settings.layout()?;
+    #[cfg(windows)]
+    if matches!(action, Action::Pair { .. } | Action::Service { action: Service::Install }) {
+        ensure!(isolation(&settings, &layout).await?.1.enforced, "The Windows artifact checks failed");
+        let capability = codex::capability(&settings, &layout, None).await;
+        ensure!(capability.ready, "{}", capability.detail.unwrap_or_else(|| "Check the Codex sign-in".into()));
+    }
     match action {
+        Action::Activity => {
+            println!("{}", control::desktop(&layout)?);
+            return Ok(());
+        }
+        Action::Down { wait } => return control::down(&layout, wait).await,
+        Action::Remove { confirm } => return control::remove(&layout, settings.private_network, confirm).await,
+        Action::Up(options) => return up::start(settings, layout, options).await,
         Action::Status => return status(&settings, &layout, json).await,
+        Action::Doctor => return doctor::run(&settings, &layout, json).await,
+        Action::Logs { limit } => return doctor::logs(&layout, limit.into(), json),
         Action::Login { device_auth } => {
             codex::sign_in(&settings, &layout, device_auth).await?;
             let shown = codex::capability(&settings, &layout, None).await;
@@ -148,9 +235,7 @@ async fn main() -> Result<()> {
             let known = Registration::load(&layout)?.context("Pair this node first with `awf-runtime pair`")?;
             let file = service::install(&settings, &layout)?;
             println!("{} runs in the background now. The service is {}", known.name, file.display());
-            if cfg!(target_os = "linux") {
-                println!("Run `loginctl enable-linger` once, so that it also runs while you are signed out");
-            }
+            println!("{}", service::startup(&layout));
             return Ok(());
         }
         Action::Service { action: Service::Restart } => {

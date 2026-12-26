@@ -14,12 +14,11 @@ use crate::{
         workspace::Folder,
     },
     node::Host,
-    sandbox::Output,
     telemetry::Trace,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{sync::OnceLock, time::Duration};
+use std::sync::OnceLock;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -74,8 +73,7 @@ impl Tools<'_> {
                 ensure!(self.host.codex.ready, "Codex is unavailable");
                 (self.host.codex.version.as_str(), "openai", self.launch.model.clone())
             }
-            #[allow(unreachable_patterns)]
-            other => bail!("This Runtime cannot run {other} agents"),
+            _ => self.host.workers.execution(self.launch)?,
         };
         let configuration =
             serde_json::Map::from_iter([("isolation".to_owned(), json!(self.host.sandbox.name())), ("runtime".to_owned(), json!(VERSION))]);
@@ -95,9 +93,10 @@ impl Tools<'_> {
         Ok(())
     }
 
-    pub async fn command(&self, program: &str, args: &[&str]) -> Result<Output> {
+    #[cfg(not(windows))]
+    pub async fn command(&self, program: &str, args: &[&str]) -> Result<crate::sandbox::Output> {
         self.current()?;
-        Ok(self.host.sandbox.run(self.folder.place(), program, args, Duration::from_secs(120), &self.stop).await?)
+        Ok(self.host.sandbox.run(self.folder.place(), program, args, std::time::Duration::from_secs(120), &self.stop).await?)
     }
 
     pub async fn call(&self, name: &str, mut args: Value) -> Result<Value> {
@@ -187,6 +186,7 @@ impl Tools<'_> {
             "dispatch_action" => self.dispatch(hold, args).await,
             "observe_action" => self.observe(hold, serde_json::from_value(args["action_id"].clone())?).await,
             "list_unresolved_actions" => Ok(json!(ask!(self.link, |core, _| core.list_unresolved_actions())?)),
+            #[cfg(not(windows))]
             "run_command" => {
                 let script = args["script"].as_str().context("Give a shell script")?;
                 let result = self.command("/bin/sh", &["-c", script]).await?;

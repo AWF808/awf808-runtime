@@ -1,7 +1,12 @@
 //! The registered node and what it stores.
 
 pub mod config;
+pub mod control;
 pub mod identity;
+#[cfg(not(windows))]
+pub mod service;
+#[cfg(windows)]
+#[path = "windows.rs"]
 pub mod service;
 
 use crate::client::types::*;
@@ -11,7 +16,7 @@ use crate::{
         self,
         link::{Failure, Link, ask, backoff},
     },
-    harnesses::codex,
+    harnesses::{codex, external},
     sandbox::Sandbox,
     telemetry,
     tools::{adapters::Adapters, spool},
@@ -34,12 +39,14 @@ fn refused(why: Failure, what: &str) -> anyhow::Error {
 
 /// Shared installation settings. No session receives the node credential.
 pub(crate) struct Host {
+    pub activity: control::Activity,
     pub settings: Settings,
     pub layout: Layout,
     pub core: String,
     pub sandbox: Sandbox,
     pub adapters: Adapters,
     pub codex: HarnessCapability,
+    pub workers: external::Workers,
 }
 
 pub async fn serve(
@@ -50,16 +57,26 @@ pub async fn serve(
     isolation: IsolationReport,
     once: bool,
 ) -> Result<()> {
+    #[cfg(windows)]
+    crate::sandbox::require_native_worker()?;
     ensure!(isolation.enforced, "This node did not pass its isolation checks");
     ensure!((1..=256).contains(&settings.capacity), "Choose a capacity between 1 and 256");
     execution::link::check_address(&registration.core, settings.private_network)?;
+    if control::paused(&layout, &registration)? {
+        tracing::info!("this node stays paused until awf-runtime up");
+        return Ok(());
+    }
+    control::record(&layout, 0);
     execution::workspace::sweep(&layout.attempts());
     telemetry::expire(&layout.diagnostics());
     #[allow(unused_mut, reason = "a distribution without adapters adds nothing")]
     let mut adapters = Adapters::default();
     let codex = codex::capability(&settings, &layout, Some(&registration)).await;
-    #[allow(unused_mut, reason = "a distribution offers Codex only")]
+    #[cfg(windows)]
+    ensure!(codex.ready, "{}", codex.detail.as_deref().unwrap_or("Check the Codex sign-in"));
+    let workers = external::Workers::load(&settings, &layout).await?;
     let mut harnesses = vec![codex.clone()];
+    harnesses.extend(workers.capabilities().cloned());
     let capabilities = NodeCapabilities {
         interface_version: crate::client::INTERFACE_VERSION.into(),
         runtime_version: VERSION.into(),
@@ -71,11 +88,21 @@ pub async fn serve(
         capacity: settings.capacity,
     };
     let link = Link::new(&registration.core, Some(&registration.credential))?;
-    let host = Arc::new(Host { settings, layout, core: registration.core.clone(), sandbox, adapters, codex });
+    let host = Arc::new(Host {
+        activity: control::Activity::new(&layout, registration.node_id),
+        settings,
+        layout,
+        core: registration.core.clone(),
+        sandbox,
+        adapters,
+        codex,
+        workers,
+    });
     let body = ConnectNode { capabilities };
     let mut running = HashMap::<uuid::Uuid, CancellationToken>::new();
     let mut sessions = JoinSet::<(uuid::Uuid, bool)>::new();
     let mut connect = true;
+    let mut reconcile = false;
     let mut failures = 0;
     let mut failed = false;
     let stop = shutdown();
@@ -87,10 +114,16 @@ pub async fn serve(
             match done {
                 Ok((id, ok)) => {
                     running.remove(&id);
+                    control::record(&host.layout, running.len());
                     failed |= !ok;
                 }
                 Err(error) => break 'worker Err(anyhow::anyhow!("Worker stopped unexpectedly: {error}")),
             }
+        }
+        let paused = control::draining(&host.layout, &registration);
+        if paused && running.is_empty() {
+            tracing::info!("this node has finished its sessions and is paused");
+            break Ok(());
         }
         if connect {
             let reply = tokio::select! {
@@ -103,8 +136,13 @@ pub async fn serve(
                         node.id == registration.node_id && node.workspace_id == registration.workspace_id,
                         "This registration belongs to another node or workspace"
                     );
-                    tracing::info!(node = %node.id, "connected");
+                    // On restart, the server may still know sessions this process
+                    // cannot resume. First settle exactly those missing sessions
+                    // with zero capacity. A reconnect retains live local IDs.
+                    reconcile = node.active_sessions > 0;
+                    tracing::info!(node = %node.id, reconcile, "connected");
                     connect = false;
+                    host.activity.contact();
                 }
                 Err(why) if !once && why.passes() => {
                     tracing::warn!(%why, "waiting for AWF808");
@@ -120,10 +158,10 @@ pub async fn serve(
             next_flush = tokio::time::Instant::now() + Duration::from_secs(30);
         }
         let poll = PollNode {
-            free: host.settings.capacity - running.len() as i64,
+            free: if paused || reconcile { 0 } else { host.settings.capacity - running.len() as i64 },
             running: running.keys().copied().collect(),
             declined: Vec::new(),
-            wait: Some(if once {
+            wait: Some(if once || reconcile {
                 0
             } else if running.is_empty() {
                 20
@@ -146,16 +184,37 @@ pub async fn serve(
             }
             Err(error) => break Err(refused(error, "AWF808 refused this node")),
         };
+        host.activity.contact();
         failures = 0;
         for id in offers.stop {
             if let Some(token) = running.get(&id) {
                 token.cancel();
             }
         }
+        if reconcile {
+            if !offers.launches.is_empty() {
+                break Err(anyhow::anyhow!("Received work during zero-capacity recovery"));
+            }
+            tracing::info!(live = running.len(), "reconciled sessions before accepting new work");
+            reconcile = false;
+            continue;
+        }
         for launch in offers.launches {
+            // Down can arrive during a long poll. Do not begin those sessions.
+            // A zero-capacity exchange reconciles the unaccepted offers.
+            if control::draining(&host.layout, &registration) {
+                // The declined field takes occurrence IDs. Unstarted sessions
+                // are instead omitted from running so the server closes them.
+                let drain = PollNode { free: 0, running: running.keys().copied().collect(), declined: vec![], wait: Some(0) };
+                if link.client().poll_node(&drain).await.is_err() {
+                    tracing::warn!("missed the final heartbeat, AWF808 will reconcile the session on expiry or reconnect");
+                }
+                break;
+            }
             let id = launch.session_id;
             let stop = CancellationToken::new();
             running.insert(id, stop.clone());
+            control::record(&host.layout, running.len());
             let host = host.clone();
             sessions.spawn(async move {
                 let result = execution::session(host, launch, stop).await;
@@ -191,6 +250,12 @@ async fn retry(failures: &mut u32) {
     tokio::time::sleep(delay).await;
 }
 
+#[cfg(windows)]
+async fn shutdown() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(unix)]
 async fn shutdown() {
     use tokio::signal::unix::{SignalKind, signal};
     if let Ok(mut terminate) = signal(SignalKind::terminate()) {

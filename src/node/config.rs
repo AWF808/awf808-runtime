@@ -50,6 +50,7 @@ pub struct Layout {
 impl Settings {
     /// Resolve before changing directory. A service uses the same executable
     /// and an npm wrapper can find its own Node installation on this PATH.
+    #[cfg(not(windows))]
     pub fn codex_executable(&self) -> Result<PathBuf> {
         let program = &self.codex_program;
         if program.components().count() > 1 {
@@ -61,20 +62,40 @@ impl Settings {
             .context("Install Codex CLI 0.179 or later on PATH or set AWF_CODEX_PROGRAM to its absolute path")
     }
 
+    #[cfg(windows)]
+    pub fn codex_executable(&self) -> Result<PathBuf> {
+        let mut program = self.codex_program.clone();
+        if program.extension().is_none() {
+            program.set_extension("exe");
+        }
+        anyhow::ensure!(program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")), "Specify a native codex.exe");
+        if program.is_absolute() && program.is_file() {
+            return Ok(program);
+        }
+        anyhow::ensure!(program.components().count() == 1, "Use an absolute path to codex.exe");
+        std::env::split_paths(&codex_path()?)
+            .map(|dir| dir.join(&program))
+            .find(|file| file.is_file())
+            .context("Install codex.exe on PATH or set AWF_CODEX_PROGRAM to the executable")
+    }
+
     pub fn layout(&self) -> Result<Layout> {
         let home = match &self.home {
             Some(home) => home.clone(),
             None => std::env::home_dir().context("find the home folder of this user, or set AWF_RUNTIME_HOME")?.join(".awf808/runtime"),
         };
         private_folder(&home)?;
+        #[cfg(not(windows))]
         let home = home.canonicalize().with_context(|| format!("open {}", home.display()))?;
+        #[cfg(windows)]
+        let home = std::path::absolute(home)?;
         let codex = self.codex_home.clone().unwrap_or_else(|| home.join("codex"));
         let codex = std::path::absolute(codex)?;
         let layout = Layout { home, codex };
         for folder in [layout.attempts(), layout.secrets(), layout.spool(), layout.diagnostics()] {
             private_folder(&folder)?;
         }
-        if self.codex_home.is_none() {
+        if cfg!(windows) || self.codex_home.is_none() {
             private_folder(&layout.codex)?;
         }
         Ok(layout)
@@ -126,6 +147,8 @@ pub fn private_folder(path: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path).with_context(|| format!("create {}", path.display()))?;
+    #[cfg(windows)]
+    super::service::check_private(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -147,6 +170,7 @@ pub fn write_private(path: &Path, content: &[u8]) -> Result<()> {
     draft.write_all(content)?;
     draft.as_file().sync_all()?;
     draft.persist(path).with_context(|| format!("replace {}", path.display()))?;
+    #[cfg(unix)]
     fs::File::open(folder)?.sync_all()?;
     Ok(())
 }

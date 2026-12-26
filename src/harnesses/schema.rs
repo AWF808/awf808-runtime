@@ -1,4 +1,4 @@
-//! Give Codex the same fields and enumerations that Core accepts. The few
+//! Give every harness the same fields and enumerations that Core accepts. The few
 //! differences here describe work the Runtime does on behalf of a model.
 
 use serde_json::{Value, json};
@@ -48,6 +48,7 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ),
     ("list_unresolved_actions", "", "Read the effects awaiting independent evidence as the observer."),
     ("observe_action", "", "Check the receiver's independent record for the action on your reconciliation task. Never sends."),
+    #[cfg(not(windows))]
     (
         "run_command",
         "",
@@ -136,7 +137,7 @@ fn input(name: &str, schema: &str, schemas: &Value) -> Value {
 }
 
 pub(super) static DEFINITIONS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    let schemas: Value = serde_json::from_str(include_str!("../../client/tools.json")).expect("the generated schemas");
+    let schemas: Value = serde_json::from_str(include_str!("../client/tools.json")).expect("the generated schemas");
     TOOLS.iter().map(|(name, schema, description)| {
         json!({"type":"function", "name":name, "description":description, "inputSchema":input(name, schema, &schemas)})
     }).collect()

@@ -397,6 +397,9 @@ pub mod types {
     ///    "description": {
     ///      "type": "string"
     ///    },
+    ///    "guidance": {
+    ///      "$ref": "#/components/schemas/AgentGuidance"
+    ///    },
     ///    "harness": {
     ///      "$ref": "#/components/schemas/HarnessKind"
     ///    },
@@ -436,6 +439,8 @@ pub mod types {
     pub struct Agent {
         pub created_at: ::chrono::DateTime<::chrono::offset::Utc>,
         pub description: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        pub guidance: ::std::option::Option<AgentGuidance>,
         pub harness: HarnessKind,
         pub id: ::uuid::Uuid,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -546,6 +551,46 @@ pub mod types {
     }
     impl ::std::convert::From<&AgentCreateTask> for AgentCreateTask {
         fn from(value: &AgentCreateTask) -> Self {
+            value.clone()
+        }
+    }
+    ///Advisory expertise and behavior. Assignment and authority remain seat-scoped.
+    ///{
+    ///  "description": "Advisory expertise and behavior. Assignment and authority remain seat-scoped.",
+    ///  "type": "object",
+    ///  "required": [
+    ///    "constraints",
+    ///    "instructions",
+    ///    "specialization"
+    ///  ],
+    ///  "properties": {
+    ///    "constraints": {
+    ///      "type": "array",
+    ///      "items": {
+    ///        "type": "string"
+    ///      }
+    ///    },
+    ///    "instructions": {
+    ///      "type": "string"
+    ///    },
+    ///    "specialization": {
+    ///      "type": "array",
+    ///      "items": {
+    ///        "type": "string"
+    ///      }
+    ///    }
+    ///  },
+    ///  "additionalProperties": false
+    ///}
+    #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+    #[serde(deny_unknown_fields)]
+    pub struct AgentGuidance {
+        pub constraints: ::std::vec::Vec<::std::string::String>,
+        pub instructions: ::std::string::String,
+        pub specialization: ::std::vec::Vec<::std::string::String>,
+    }
+    impl ::std::convert::From<&AgentGuidance> for AgentGuidance {
+        fn from(value: &AgentGuidance) -> Self {
             value.clone()
         }
     }
@@ -3470,7 +3515,7 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
     ///      "$ref": "#/components/schemas/HarnessKind"
     ///    },
     ///    "models": {
-    ///      "description": "A node must advertise the requested Codex model and reasoning effort.",
+    ///      "description": "A node must advertise the requested model and any reasoning effort for this harness.",
     ///      "type": "array",
     ///      "items": {
     ///        "$ref": "#/components/schemas/ModelCapability"
@@ -3492,7 +3537,7 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         pub detail: ::std::option::Option<::std::string::String>,
         pub harness: HarnessKind,
-        ///A node must advertise the requested Codex model and reasoning effort.
+        ///A node must advertise the requested model and any reasoning effort for this harness.
         #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
         pub models: ::std::vec::Vec<ModelCapability>,
         pub ready: bool,
@@ -3509,7 +3554,16 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
     ///  "type": "string",
     ///  "enum": [
     ///    "simulated",
-    ///    "codex"
+    ///    "codex",
+    ///    "claude_code",
+    ///    "opencode",
+    ///    "awf808_native",
+    ///    "antigravity",
+    ///    "github_copilot",
+    ///    "cursor",
+    ///    "pi",
+    ///    "hermes",
+    ///    "openclaw"
     ///  ]
     ///}
     #[derive(
@@ -3529,6 +3583,24 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
         Simulated,
         #[serde(rename = "codex")]
         Codex,
+        #[serde(rename = "claude_code")]
+        ClaudeCode,
+        #[serde(rename = "opencode")]
+        Opencode,
+        #[serde(rename = "awf808_native")]
+        Awf808Native,
+        #[serde(rename = "antigravity")]
+        Antigravity,
+        #[serde(rename = "github_copilot")]
+        GithubCopilot,
+        #[serde(rename = "cursor")]
+        Cursor,
+        #[serde(rename = "pi")]
+        Pi,
+        #[serde(rename = "hermes")]
+        Hermes,
+        #[serde(rename = "openclaw")]
+        Openclaw,
     }
     impl ::std::convert::From<&Self> for HarnessKind {
         fn from(value: &HarnessKind) -> Self {
@@ -3540,6 +3612,15 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
             match *self {
                 Self::Simulated => f.write_str("simulated"),
                 Self::Codex => f.write_str("codex"),
+                Self::ClaudeCode => f.write_str("claude_code"),
+                Self::Opencode => f.write_str("opencode"),
+                Self::Awf808Native => f.write_str("awf808_native"),
+                Self::Antigravity => f.write_str("antigravity"),
+                Self::GithubCopilot => f.write_str("github_copilot"),
+                Self::Cursor => f.write_str("cursor"),
+                Self::Pi => f.write_str("pi"),
+                Self::Hermes => f.write_str("hermes"),
+                Self::Openclaw => f.write_str("openclaw"),
             }
         }
     }
@@ -3551,6 +3632,15 @@ is a real empty result. Unavailable data is reported as a problem instead.*/
             match value {
                 "simulated" => Ok(Self::Simulated),
                 "codex" => Ok(Self::Codex),
+                "claude_code" => Ok(Self::ClaudeCode),
+                "opencode" => Ok(Self::Opencode),
+                "awf808_native" => Ok(Self::Awf808Native),
+                "antigravity" => Ok(Self::Antigravity),
+                "github_copilot" => Ok(Self::GithubCopilot),
+                "cursor" => Ok(Self::Cursor),
+                "pi" => Ok(Self::Pi),
+                "hermes" => Ok(Self::Hermes),
+                "openclaw" => Ok(Self::Openclaw),
                 _ => Err("invalid value".into()),
             }
         }

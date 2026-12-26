@@ -5,7 +5,6 @@ use crate::client::types;
 use crate::execution::link::{Link, ask};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
-use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path, time::Duration};
 
@@ -37,6 +36,9 @@ pub fn machine(layout: &Layout) -> Result<String> {
     if let Ok(known) = fs::read_to_string(&path) {
         return Ok(known.trim().to_owned());
     }
+    #[cfg(windows)]
+    let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "node".to_owned());
+    #[cfg(unix)]
     let host = rustix::system::uname().nodename().to_string_lossy().split('.').next().unwrap_or("node").to_owned();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let machine = format!("{host}-{}", &id[..8]);
@@ -55,18 +57,33 @@ pub struct Pairing<'a> {
 /// Asks to join a workspace and waits until an admin confirms the shown code.
 /// `show` receives the code and machine identity before the wait begins.
 pub async fn pair(layout: &Layout, request: Pairing<'_>, show: impl FnOnce(&types::PairingRequested, &str)) -> Result<Registration> {
+    #[cfg(windows)]
+    crate::sandbox::require_native_worker()?;
     if let Some(known) = Registration::load(layout)?
         && !request.replace
     {
         bail!("This folder already holds the registration of node `{}`. Use `--replace` to pair it again", known.name);
     }
     let machine = machine(layout)?;
+    let asked = begin(&request, &machine).await?;
+    show(&asked, &machine);
+    complete(layout, request, asked).await
+}
+
+/// Start the ten-minute window. Only display a code that can still be used.
+pub async fn begin(request: &Pairing<'_>, machine: &str) -> Result<types::PairingRequested> {
     let link = Link::new(request.core, None)?;
     let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let body = types::RequestPairing { workspace_id: request.workspace_id, node_name: request.name.into(), machine: machine.clone(), platform };
+    let body = types::RequestPairing { workspace_id: request.workspace_id, node_name: request.name.into(), machine: machine.into(), platform };
     let asked = ask!(&link, |core, _| core.request_pairing(&body)).map_err(|e| e.context("AWF808 did not accept the pairing request"))?;
+    pairing_window(asked.expires_at, Utc::now())?;
+    Ok(asked)
+}
+
+/// Redeem a specific request, including one resumed after a terminal disconnect.
+pub async fn complete(layout: &Layout, request: Pairing<'_>, asked: types::PairingRequested) -> Result<Registration> {
+    let link = Link::new(request.core, None)?;
     let remaining = pairing_window(asked.expires_at, Utc::now())?;
-    show(&asked, &machine);
     let (node_id, credential) = tokio::time::timeout(remaining, redeem(&link, asked)).await.context(EXPIRED)??;
     let registration = Registration { core: request.core.into(), workspace_id: request.workspace_id, node_id, name: request.name.into(), credential };
     write_private(&layout.registration(), &serde_json::to_vec_pretty(&registration)?)?;
@@ -109,12 +126,17 @@ pub struct Lock(#[allow(dead_code, reason = "the open file is the lock")] fs::Fi
 
 impl Lock {
     pub fn acquire(path: &Path) -> Result<Lock> {
+        Self::try_acquire(path)?.with_context(|| {
+            format!("Another Runtime already uses {}. Stop it, or give this one its own AWF_RUNTIME_HOME", path.parent().unwrap_or(path).display())
+        })
+    }
+
+    pub fn try_acquire(path: &Path) -> Result<Option<Lock>> {
         let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).with_context(|| format!("open {}", path.display()))?;
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(Lock(file)),
-            Err(_) => {
-                bail!("Another Runtime already uses {}. Stop it, or give this one its own AWF_RUNTIME_HOME", path.parent().unwrap_or(path).display())
-            }
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Lock(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error).context("lock the Runtime folder"),
         }
     }
 }

@@ -9,9 +9,16 @@ pub mod client;
 pub mod execution;
 pub mod harnesses;
 pub mod node;
+#[cfg(not(windows))]
+pub mod sandbox;
+#[cfg(windows)]
+#[path = "sandbox/windows/mod.rs"]
 pub mod sandbox;
 pub mod telemetry;
 pub mod tools;
+#[cfg(all(test, not(windows)))]
+#[path = "sandbox/windows/mod.rs"]
+pub mod windows_preview;
 
 /// Version reported to Core and recorded on every attempt.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

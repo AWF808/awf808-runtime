@@ -1,7 +1,7 @@
 //! One short-lived Codex app server per attempt. It receives no environment
 //! access. Only the dynamic tools below can reach an AWF workspace or Core.
 
-mod schema;
+use super::schema;
 
 use crate::client::types::*;
 use crate::{
@@ -10,7 +10,6 @@ use crate::{
         config::{Layout, Settings, codex_path},
         identity::Registration,
     },
-    sandbox::Group,
     tools::Tools,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -41,9 +40,16 @@ fn program(settings: &Settings, layout: &Layout, cwd: &Path) -> Result<Command> 
         .env("CODEX_HOME", &layout.codex)
         .env("LANG", "C.UTF-8")
         .env("TMPDIR", cwd)
-        .process_group(0)
         .kill_on_drop(true)
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    for key in ["SystemRoot", "LOCALAPPDATA", "USERPROFILE", "APPDATA", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     Ok(cmd)
 }
 
@@ -109,7 +115,8 @@ pub async fn capability(settings: &Settings, layout: &Layout, _registration: Opt
 
 struct Server {
     provider: &'static str,
-    _group: Group,
+    #[cfg(unix)]
+    _group: crate::sandbox::Group,
     _process: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -128,7 +135,15 @@ impl Server {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context("start the Codex app server")?;
         let input = child.stdin.take().context("Codex input")?;
         let output = BufReader::new(child.stdout.take().context("Codex output")?);
-        Ok(Server { provider: access.provider, _group: Group::of(&child), _process: child, input, output, _cwd: cwd })
+        Ok(Server {
+            provider: access.provider,
+            #[cfg(unix)]
+            _group: crate::sandbox::Group::of(&child),
+            _process: child,
+            input,
+            output,
+            _cwd: cwd,
+        })
     }
 
     async fn send(&mut self, message: Value) -> Result<()> {
@@ -214,7 +229,7 @@ impl Server {
                     "isolatedDynamicTools":true,"ephemeral":true,"environments":[], "sandbox":"read-only","approvalPolicy":"never",
                     "modelProvider":self.provider,"allowProviderModelFallback":false,"model":model,
                     "baseInstructions":"You act through the AWF808 tools supplied for this task.",
-                    "developerInstructions":include_str!("instructions.md"),"dynamicTools":*schema::DEFINITIONS
+                    "developerInstructions":include_str!("../instructions.md"),"dynamicTools":*schema::DEFINITIONS
                 }),
             )
             .await?;

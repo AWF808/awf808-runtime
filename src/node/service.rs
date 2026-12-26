@@ -32,6 +32,9 @@ impl Plan {
         ];
         let codex = settings.codex_executable().unwrap_or_else(|_| settings.codex_program.clone());
         environment.push(("AWF_CODEX_PROGRAM", text(&codex)?));
+        if settings.without_codex {
+            environment.push(("AWF_WITHOUT_CODEX", "true".into()));
+        }
         if let Some(account) = &settings.codex_account {
             environment.push(("AWF_CODEX_ACCOUNT", account.clone()));
         }
@@ -73,7 +76,6 @@ impl Plan {
     }
 
     fn unit(&self) -> Result<String> {
-        let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
         let environment: String = self.environment.iter().map(|(key, value)| format!("Environment={}\n", quote(&format!("{key}={value}")))).collect();
         Ok(format!(
             "[Unit]\nDescription=AWF808 execution node\nWants=network-online.target\nAfter=network-online.target\n\n\
@@ -82,6 +84,10 @@ impl Plan {
             quote(&text(&self.program)?).replace('$', "$$")
         ))
     }
+}
+
+fn quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"))
 }
 
 fn text(path: &Path) -> Result<String> {
@@ -116,6 +122,31 @@ fn file() -> Result<PathBuf> {
 
 fn domain() -> String {
     format!("gui/{}", rustix::process::getuid().as_raw())
+}
+
+/// A user can have several Runtime homes but only one automatic startup entry.
+/// Guided setup must never replace or restart another registration.
+pub fn installed_for(layout: &Layout) -> Result<bool> {
+    let path = file()?;
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let content = fs::read_to_string(path)?;
+    let home = text(&layout.home)?;
+    let matches = if cfg!(target_os = "macos") {
+        content.contains(&format!("<key>AWF_RUNTIME_HOME</key><string>{}</string>", xml(&home)))
+    } else {
+        let assignment = format!("Environment={}", quote(&format!("AWF_RUNTIME_HOME={home}")));
+        content.lines().any(|line| line == assignment)
+    };
+    ensure!(matches, "A service already belongs to a different Runtime folder. Use --foreground for this one");
+    Ok(true)
+}
+
+/// Whether the installed service of this folder was set up without Codex. A
+/// resume from another terminal or the menu then keeps that choice.
+pub fn without_codex(layout: &Layout) -> Result<bool> {
+    Ok(installed_for(layout)? && fs::read_to_string(file()?)?.contains("AWF_WITHOUT_CODEX"))
 }
 
 /// Starts the node now and with every later sign-in to this computer.
@@ -178,6 +209,38 @@ pub fn restart() -> Result<bool> {
     Ok(true)
 }
 
+/// Explain the effective startup policy without changing OS settings.
+pub fn startup(layout: &Layout) -> &'static str {
+    match installed_for(layout) {
+        Ok(false) => return "No automatic startup. Run awf-runtime up --background after pairing.",
+        Err(_) => return "Cannot verify a service for this Runtime folder. Check awf-runtime status.",
+        Ok(true) => {}
+    }
+    if cfg!(target_os = "macos") {
+        return "At your next macOS sign-in. A LaunchAgent stops at sign-out and cannot start before login.";
+    }
+    if !ask("systemctl", &["--user", "is-enabled", UNIT]).is_ok_and(|out| out.status.success() && out.stdout == b"enabled\n") {
+        return "Automatic startup is unconfirmed. Check systemctl --user is-enabled awf808-runtime.service.";
+    }
+    let uid = rustix::process::getuid().as_raw().to_string();
+    let linger = ask("loginctl", &["show-user", &uid, "--property=Linger", "--value"])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    let wsl = fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|os| os.to_lowercase().contains("microsoft"));
+    startup_policy(linger.as_deref(), wsl)
+}
+
+fn startup_policy(linger: Option<&str>, wsl: bool) -> &'static str {
+    match (linger, wsl) {
+        (Some("yes"), false) => "At Linux boot, including while signed out. User lingering is enabled.",
+        (Some("yes"), true) => "At Linux boot while the WSL 2 distribution runs. Windows startup alone does not start the node.",
+        (Some("no"), false) => "At sign-in. Run loginctl enable-linger for startup while signed out.",
+        (Some("no"), true) => "At Linux sign-in. For unattended work run loginctl enable-linger and keep the WSL 2 distribution running.",
+        _ => "Signed-out startup is unknown. Check loginctl show-user $USER --property=Linger and keep Linux running.",
+    }
+}
+
 pub fn state() -> &'static str {
     if !file().is_ok_and(|file| file.exists()) {
         return "not installed";
@@ -194,6 +257,15 @@ pub fn state() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boot_guidance_distinguishes_unknown_lingering_and_wsl() {
+        assert!(startup_policy(None, false).contains("unknown"));
+        assert!(startup_policy(Some("yes"), false).contains("while signed out"));
+        assert!(startup_policy(Some("yes"), true).contains("WSL 2"));
+        assert!(startup_policy(Some("no"), true).contains("enable-linger"));
+        assert!(startup_policy(Some("no"), false).contains("At sign-in"));
+    }
 
     fn plan() -> Plan {
         Plan {

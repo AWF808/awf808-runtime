@@ -20,7 +20,36 @@ digest() {
     printf '%s\n' "${sum%% *}"
 }
 
-usage='Usage: sh install.sh [--from DIR] [--uninstall]
+# Keep a working copy on the destination filesystem until the new receipt
+# and notices are in place. Never touch a credential or an active process.
+finish() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    if [ "$changing" = yes ]; then
+        printf '%s\n' 'Restoring the preceding installation' >&2
+        if [ -n "$previous" ]; then
+            if [ ! "$stage/old" -ef "$target" ]; then
+                mv -f -- "$stage/old" "$target"
+            fi
+        else
+            rm -f -- "$target"
+        fi
+        for note in $documents; do
+            if [ -f "$stage/old-notes/$note" ]; then
+                mv -f -- "$stage/old-notes/$note" "$notes/$note"
+            else
+                rm -f -- "$notes/$note"
+            fi
+        done
+    fi
+    rm -rf -- "$stage"
+    rmdir -- "$guard"
+    exit "$result"
+}
+
+usage='Usage: sh install.sh [--from DIR] [--check | --drain | --uninstall]
+  --check       Show the offered version and the update method without installing
+  --drain       Runtime only. Pause new work and wait for current tasks before updating
   --from DIR    Use a package that is already on this computer
   --uninstall   Remove the program. Registration, sign-in and work stay
 Set AWF_BIN_DIR for another place than ~/.local/bin.'
@@ -28,15 +57,23 @@ Set AWF_BIN_DIR for another place than ~/.local/bin.'
 main() {
     source=
     uninstall=no
+    check=no
+    drain=no
     while [ "$#" -gt 0 ]; do
         case $1 in
             --from) [ -n "${2:-}" ] || fail "$usage"; source=$2; shift ;;
             --uninstall) uninstall=yes ;;
+            --check) check=yes ;;
+            --drain) drain=yes ;;
             --help|-h) printf '%s\n' "$usage"; return ;;
             *) fail "$usage" ;;
         esac
         shift
     done
+    case "$check-$drain-$uninstall" in
+        no-no-no|yes-no-no|no-yes-no|no-no-yes) ;;
+        *) fail "$usage" ;;
+    esac
     case $client in
         awf-cli) name=awf ;;
         awf-runtime) name=awf-runtime ;;
@@ -49,6 +86,18 @@ main() {
     target=$bin/$name
     notes=$share/$client
     receipt=$notes/receipt
+    if [ "$check" = yes ]; then
+        printf 'Available from this installer: %s %s\n' "$name" "$version"
+        if [ ! -f "$receipt" ] || [ -L "$target" ]; then
+            resolved=$(command -v "$name" || :)
+            if [ -z "$resolved" ] && [ ! -e "$target" ]; then
+                printf 'Not installed. Use sh install.sh to install %s.\n' "$name"
+            else
+                printf 'No installer receipt for %s. Update through the original package manager or source build.\n' "${resolved:-$target}"
+            fi
+            return
+        fi
+    fi
     [ ! -L "$target" ] || fail "$target is a link. Remove it or set another AWF_BIN_DIR"
     previous=
     if [ -e "$target" ] || [ -e "$receipt" ]; then
@@ -59,7 +108,21 @@ main() {
         [ "$previous" = "$(cat "$receipt")" ] || fail "$target was changed. Move it away and run this again"
     fi
 
+    if [ "$check" = yes ]; then
+        printf 'Installed at %s: ' "$target"
+        "$target" --version || fail "Could not read the installed version"
+        printf '%s\n' 'To update this installation, run sh install.sh. Your sign-in and settings stay.'
+        if [ "$client" = awf-runtime ]; then
+            printf '%s\n' 'For a busy node with down support, use sh install.sh --drain and then awf-runtime up.'
+        fi
+        return
+    fi
+    if [ "$drain" = yes ]; then
+        [ "$client" = awf-runtime ] && [ -n "$previous" ] || fail "--drain needs an installed Runtime"
+    fi
+
     if [ "$uninstall" = yes ]; then
+        [ ! -d "$bin/.$name.installing" ] || fail "An installation is in progress"
         [ -n "$previous" ] || { printf '%s is not installed\n' "$name"; return; }
         if [ "$client" = awf-runtime ]; then
             "$target" service uninstall || fail "Could not stop the service. Nothing was removed"
@@ -106,8 +169,12 @@ main() {
     fi
 
     mkdir -p -- "$bin" "$notes"
-    stage=$(mktemp -d "$bin/.$name.XXXXXXXX") || fail "Cannot write to $bin"
-    trap 'rm -rf -- "$stage"' EXIT
+    guard=$bin/.$name.installing
+    mkdir -- "$guard" || fail "Another installation may be running. Check $guard"
+    changing=no
+    documents='receipt LICENSE NOTICE README.md THIRD-PARTY-NOTICES.txt'
+    stage=$(mktemp -d "$guard/stage.XXXXXXXX") || { rmdir -- "$guard"; fail "Cannot write to $bin"; }
+    trap finish EXIT
     trap 'exit 1' HUP INT TERM
     if [ -n "$source" ]; then
         cp -- "$source/$file" "$stage/package" || fail "$source has no $file"
@@ -126,10 +193,28 @@ main() {
     if [ -n "$previous" ] && [ "$(digest "$target")" != "$previous" ]; then fail "$target changed during the download"; fi
     if [ -z "$previous" ] && [ -e "$target" ]; then fail "$target appeared during the download"; fi
     digest "$stage/files/$name" > "$stage/files/receipt"
+    mkdir "$stage/old-notes"
+    for note in $documents; do
+        [ ! -L "$notes/$note" ] || fail "Cannot replace a linked $note"
+        if [ -e "$notes/$note" ]; then
+            [ -f "$notes/$note" ] || fail "Cannot replace $note"
+            cp -p -- "$notes/$note" "$stage/old-notes/$note"
+        fi
+    done
+    if [ -n "$previous" ]; then ln "$target" "$stage/old"; fi
+    if [ "$drain" = yes ]; then
+        # Only the running version knows its own drain protocol. Never send
+        # a signal or restart the service on behalf of the installer.
+        "$target" down --wait </dev/null || fail "Could not drain. Check node status. Nothing was replaced"
+        printf '%s\n' 'The node is paused. Use awf-runtime up when ready to resume.'
+        [ "$(digest "$target")" = "$previous" ] || fail "$target changed while draining"
+    fi
+    changing=yes
     mv -f -- "$stage/files/$name" "$target"
-    for note in receipt LICENSE NOTICE README.md THIRD-PARTY-NOTICES.txt; do
+    for note in $documents; do
         mv -f -- "$stage/files/$note" "$notes/$note"
     done
+    changing=no
 
     printf 'Installed %s %s at %s\n' "$name" "$version" "$target"
     if [ "$(command -v "$name" || :)" != "$target" ]; then
@@ -151,7 +236,9 @@ main() {
     fi
     command -v "${AWF_CODEX_PROGRAM:-codex}" >/dev/null ||
         printf 'Install Codex CLI 0.179 or later and put codex on your PATH, or set AWF_CODEX_PROGRAM.\n'
-    if [ -n "$previous" ]; then
+    if [ "$drain" = yes ]; then
+        printf 'Run awf-runtime up --background to resume the service, or awf-runtime up --foreground for this terminal.\n'
+    elif [ -n "$previous" ]; then
         printf 'If you use the service, wait for tasks to finish and run awf-runtime service restart.\n'
     else
         printf 'Next: awf-runtime login\n'

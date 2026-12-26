@@ -8,7 +8,6 @@
 mod linux;
 mod macos;
 pub mod probe;
-mod windows;
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
@@ -65,7 +64,6 @@ impl Sandbox {
         let mechanism = match std::env::consts::OS {
             "macos" => macos::find(),
             "linux" => linux::find(),
-            "windows" => windows::find(),
             other => Err(format!("this release has no containment for {other}")),
         }?;
         Ok(Sandbox { mechanism, reads })
