@@ -13,15 +13,20 @@ results. It needs no inbound connection. The AWF808 CLI (`awf`) is optional.
 - On Windows, run all commands **inside a WSL 2 Linux distribution** and install
   the same Linux dependencies there, including the Linux version of Codex.
   WSL 1 and native Windows are unsupported.
-- On Apple silicon, install the Command Line Tools with `xcode-select --install`.
-  Mac downloads are on hold. You can build from source. Intel Macs are unsupported.
+- On a Mac with Apple silicon, install the Command Line Tools with
+  `xcode-select --install`. Intel Macs are unsupported.
 - To run tasks, use a workspace you administer, the
   [Codex CLI](https://developers.openai.com/codex/cli/) 0.179 or later and
   your own account. Tasks consume your Codex allowance and may incur charges.
 
 ## Install and connect
 
-On Linux or inside WSL 2, run these commands in a new folder.
+**The Mac program is a Terminal beta.** It has no Developer ID signature, and
+Apple has not notarized it. The installer compares it with a checksum. That
+shows that the download is complete, and it does not prove who made it.
+Install it only if you accept this. Leave the protections of macOS as they are.
+
+On Linux, inside WSL 2 or in Terminal on a Mac, run these commands in a new folder.
 
 ```sh
 curl -fsSLO https://app.awf808.com/download/awf-runtime/install.sh
