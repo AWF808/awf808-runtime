@@ -1,0 +1,924 @@
+{
+  "AgentCreateTask": {
+    "type": "object",
+    "required": [
+      "intent",
+      "title",
+      "instructions",
+      "criteria"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "intent": {
+        "type": "string"
+      },
+      "title": {
+        "type": "string"
+      },
+      "kind": {
+        "type": "string"
+      },
+      "instructions": {
+        "type": "string"
+      },
+      "constraints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "criteria": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/Criterion"
+        }
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "next_seat": {
+        "type": "string",
+        "description": "Name of a seat on the same team."
+      },
+      "subject": {
+        "$ref": "#/components/schemas/SubjectRef"
+      },
+      "inputs": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/InputRef"
+        },
+        "default": []
+      },
+      "fields": {
+        "type": "object",
+        "default": {},
+        "additionalProperties": true
+      }
+    },
+    "additionalProperties": false
+  },
+  "InputRef": {
+    "type": "object",
+    "description": "An exact input version. Changing the current file never changes this reference.",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "version_id": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "required": [
+      "name",
+      "version_id"
+    ],
+    "additionalProperties": false
+  },
+  "SubjectRef": {
+    "type": "object",
+    "description": "What the work concerns, such as one job opening.",
+    "properties": {
+      "kind": {
+        "type": "string"
+      },
+      "key": {
+        "type": "string"
+      },
+      "label": {
+        "type": "string"
+      },
+      "exclusive": {
+        "type": "boolean",
+        "description": "At most one task of this kind may exist for the subject on this team.",
+        "default": false
+      },
+      "ambiguous": {
+        "type": "boolean",
+        "default": false
+      },
+      "observed": {}
+    },
+    "required": [
+      "kind",
+      "key"
+    ],
+    "additionalProperties": false
+  },
+  "Criterion": {
+    "type": "object",
+    "required": [
+      "key",
+      "text",
+      "judgment"
+    ],
+    "properties": {
+      "key": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "required": {
+        "type": "boolean",
+        "default": true
+      },
+      "judgment": {
+        "$ref": "#/components/schemas/Judgment"
+      },
+      "independent": {
+        "type": "boolean",
+        "description": "Only a reviewer who did not contribute to the work may settle this.",
+        "default": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "Judgment": {
+    "type": "string",
+    "enum": [
+      "check",
+      "supervisor"
+    ],
+    "description": "How a criterion is judged."
+  },
+  "Claim": {
+    "type": "object",
+    "description": "Binds a write to a live claim. An obsolete binding is always rejected.",
+    "properties": {
+      "occurrence_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "attempt_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "generation": {
+        "type": "integer",
+        "format": "int64"
+      }
+    },
+    "required": [
+      "occurrence_id",
+      "attempt_id",
+      "generation"
+    ],
+    "additionalProperties": false
+  },
+  "ClaimTask": {
+    "type": "object",
+    "required": [
+      "occurrence_id",
+      "expected_revision",
+      "execution"
+    ],
+    "properties": {
+      "occurrence_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "expected_revision": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "execution": {
+        "$ref": "#/components/schemas/Execution"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Execution": {
+    "type": "object",
+    "properties": {
+      "harness_version": {
+        "type": "string"
+      },
+      "provider": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "configuration": {
+        "type": "object",
+        "default": {},
+        "additionalProperties": true
+      }
+    },
+    "additionalProperties": false
+  },
+  "CoachReport": {
+    "type": "object",
+    "required": [
+      "claim",
+      "guidance"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "guidance": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "DispatchAction": {
+    "type": "object",
+    "required": [
+      "claim",
+      "operation",
+      "material_version_id"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "operation": {
+        "type": "string"
+      },
+      "material_version_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Published version holding the exact outgoing material."
+      },
+      "attachments": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      }
+    },
+    "additionalProperties": false
+  },
+  "OccurrenceState": {
+    "type": "string",
+    "enum": [
+      "ready",
+      "in_progress",
+      "waiting",
+      "done",
+      "cancelled",
+      "could_not_complete"
+    ],
+    "description": "Occurrence lifecycle. Labels shown to people live in the clients."
+  },
+  "PublishArtifact": {
+    "type": "object",
+    "required": [
+      "claim",
+      "name",
+      "purpose",
+      "media_type",
+      "digest"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "name": {
+        "type": "string",
+        "description": "Adds a version when the artifact already exists on this team."
+      },
+      "purpose": {
+        "type": "string"
+      },
+      "media_type": {
+        "type": "string"
+      },
+      "digest": {
+        "type": "string"
+      },
+      "share_with": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Seats that may open this version. The author can always open it.",
+        "default": []
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      }
+    },
+    "additionalProperties": false
+  },
+  "RecordChoice": {
+    "type": "object",
+    "required": [
+      "claim",
+      "kind",
+      "subject",
+      "reason"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "kind": {
+        "$ref": "#/components/schemas/ChoiceKind"
+      },
+      "subject": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      },
+      "guidance": {
+        "type": "string",
+        "description": "Guidance report applied, or the rule that conflicted with it."
+      }
+    },
+    "additionalProperties": false
+  },
+  "ChoiceKind": {
+    "type": "string",
+    "enum": [
+      "include",
+      "exclude",
+      "defer",
+      "escalate",
+      "other"
+    ]
+  },
+  "RequestDecision": {
+    "type": "object",
+    "required": [
+      "claim",
+      "question",
+      "consequences"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "question": {
+        "type": "string"
+      },
+      "context": {
+        "type": "string"
+      },
+      "options": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/DecisionOption"
+        },
+        "default": []
+      },
+      "consequences": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      },
+      "operation": {
+        "type": "string",
+        "description": "Reserved judgment or approval this question concerns."
+      },
+      "approval": {
+        "$ref": "#/components/schemas/ApprovalSubject"
+      },
+      "blocks": {
+        "type": "boolean",
+        "description": "End the attempt and wait for the answer. Defaults to true."
+      },
+      "progress": {
+        "$ref": "#/components/schemas/Progress"
+      }
+    },
+    "additionalProperties": false
+  },
+  "Progress": {
+    "type": "object",
+    "properties": {
+      "completed_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "next_action": {
+        "type": "string"
+      },
+      "note": {
+        "type": "string"
+      },
+      "checkpoint_required": {
+        "type": "boolean",
+        "description": "Restarting without a checkpoint would lose something essential.",
+        "default": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "ApprovalSubject": {
+    "type": "object",
+    "required": [
+      "operation",
+      "material_version_id"
+    ],
+    "properties": {
+      "operation": {
+        "type": "string"
+      },
+      "material_version_id": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "additionalProperties": false
+  },
+  "DecisionOption": {
+    "type": "object",
+    "required": [
+      "key",
+      "label"
+    ],
+    "properties": {
+      "key": {
+        "type": "string"
+      },
+      "label": {
+        "type": "string"
+      },
+      "consequence": {
+        "type": "string"
+      },
+      "withdraws": {
+        "type": "boolean",
+        "description": "Choosing this stops the work.",
+        "default": false
+      },
+      "approves": {
+        "type": "boolean",
+        "description": "Choosing this approves the exact material shown, once.",
+        "default": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "SaveCheckpoint": {
+    "type": "object",
+    "required": [
+      "claim",
+      "completed_steps",
+      "next_action"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "completed_steps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "next_action": {
+        "type": "string"
+      },
+      "files": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/CheckpointFile"
+        },
+        "description": "Files already uploaded as blobs. Core verifies each before promotion.",
+        "default": []
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      },
+      "notes": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "CheckpointFile": {
+    "type": "object",
+    "required": [
+      "path",
+      "digest",
+      "size"
+    ],
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "digest": {
+        "type": "string"
+      },
+      "size": {
+        "type": "integer",
+        "format": "int64"
+      }
+    },
+    "additionalProperties": false
+  },
+  "SaveMemory": {
+    "type": "object",
+    "required": [
+      "claim",
+      "kind",
+      "content"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "kind": {
+        "$ref": "#/components/schemas/MemoryKind"
+      },
+      "content": {
+        "type": "string"
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "description": "Sources whose current access decides whether this memory is usable.",
+        "default": []
+      }
+    },
+    "additionalProperties": false
+  },
+  "MemoryKind": {
+    "type": "string",
+    "enum": [
+      "fact",
+      "decision",
+      "procedure"
+    ]
+  },
+  "SavePrivateSkill": {
+    "type": "object",
+    "required": [
+      "claim",
+      "name",
+      "skill"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "name": {
+        "type": "string"
+      },
+      "skill": {
+        "$ref": "#/components/schemas/SkillBody"
+      }
+    },
+    "additionalProperties": false
+  },
+  "SkillBody": {
+    "type": "object",
+    "required": [
+      "purpose",
+      "procedure",
+      "output",
+      "stop_conditions"
+    ],
+    "properties": {
+      "purpose": {
+        "type": "string"
+      },
+      "inputs": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "procedure": {
+        "type": "string"
+      },
+      "tools": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Operations the procedure needs. A missing one blocks its use.",
+        "default": []
+      },
+      "output": {
+        "type": "string"
+      },
+      "stop_conditions": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "SkillPublishRequest": {
+    "type": "object",
+    "required": [
+      "skill_version_id",
+      "purpose",
+      "audience"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "skill_version_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "purpose": {
+        "type": "string"
+      },
+      "audience": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "ToolRequest": {
+    "type": "object",
+    "required": [
+      "need",
+      "operation",
+      "scope"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "need": {
+        "type": "string"
+      },
+      "operation": {
+        "type": "string"
+      },
+      "scope": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "UpdateTask": {
+    "type": "object",
+    "required": [
+      "claim",
+      "expected_revision",
+      "change"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "expected_revision": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "change": {
+        "$ref": "#/components/schemas/Change"
+      },
+      "progress": {
+        "$ref": "#/components/schemas/Progress"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "description": "Exact artifact versions that support this change.",
+        "default": []
+      },
+      "used_skill_version_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "description": "Optional version IDs of procedures you actually followed on this attempt.\nOmit skills that were merely available in the session context.",
+        "default": []
+      },
+      "outcome": {
+        "$ref": "#/components/schemas/Outcome"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/CriterionResult"
+        },
+        "description": "Results of the checks named in the criteria.",
+        "default": []
+      },
+      "next_seat": {
+        "type": "string",
+        "description": "Required for `handoff`. Name of a seat on the same team."
+      },
+      "next_action": {
+        "type": "string"
+      },
+      "blocker": {
+        "$ref": "#/components/schemas/BlockerInput"
+      },
+      "answer": {
+        "$ref": "#/components/schemas/AnswerInput"
+      },
+      "fields": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "reason": {
+        "type": "string"
+      },
+      "failure": {
+        "$ref": "#/components/schemas/FailureInput"
+      },
+      "usage": {},
+      "model": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "FailureInput": {
+    "type": "object",
+    "required": [
+      "interrupted",
+      "detail"
+    ],
+    "properties": {
+      "interrupted": {
+        "type": "boolean",
+        "description": "The harness or node failed, as opposed to the work being impossible."
+      },
+      "detail": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "AnswerInput": {
+    "type": "object",
+    "required": [
+      "choice"
+    ],
+    "properties": {
+      "choice": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string",
+        "description": "Free-form fact or explanation supplied with the choice."
+      },
+      "reason": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "BlockerInput": {
+    "type": "object",
+    "required": [
+      "description",
+      "resolver",
+      "next_step"
+    ],
+    "properties": {
+      "description": {
+        "type": "string"
+      },
+      "resolver": {
+        "type": "string"
+      },
+      "next_step": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "CriterionResult": {
+    "type": "object",
+    "required": [
+      "criterion",
+      "result",
+      "reason"
+    ],
+    "properties": {
+      "criterion": {
+        "type": "string"
+      },
+      "result": {
+        "$ref": "#/components/schemas/VerdictKind"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "default": []
+      }
+    },
+    "additionalProperties": false
+  },
+  "VerdictKind": {
+    "type": "string",
+    "enum": [
+      "met",
+      "not_met",
+      "not_proven"
+    ]
+  },
+  "Outcome": {
+    "type": "object",
+    "required": [
+      "summary"
+    ],
+    "properties": {
+      "summary": {
+        "type": "string"
+      },
+      "known_gaps": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Work not done or not verified. An empty list asserts there is none.",
+        "default": []
+      },
+      "data": {}
+    },
+    "additionalProperties": false
+  },
+  "Change": {
+    "type": "string",
+    "enum": [
+      "progress",
+      "done",
+      "handoff",
+      "release",
+      "block",
+      "could_not_complete",
+      "answer"
+    ]
+  },
+  "UseTool": {
+    "type": "object",
+    "required": [
+      "claim",
+      "operation",
+      "resource"
+    ],
+    "properties": {
+      "claim": {
+        "$ref": "#/components/schemas/Claim"
+      },
+      "operation": {
+        "type": "string"
+      },
+      "resource": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  }
+}
